@@ -2,6 +2,7 @@ package dev.portalboost
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -17,12 +18,14 @@ import android.os.Looper
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.text.method.PasswordTransformationMethod
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -30,6 +33,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import java.io.IOException
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
@@ -40,15 +44,12 @@ class MainActivity : Activity() {
     private class CopyRow(val key: String, val value: TextView, val copyIcon: View, val copied: View, val text: () -> String)
 
     companion object {
-        private val MAIN_PROFILES = listOf("45", "55", "65", "100")
-        private val EXTRA_PROFILES = listOf(Triple("35", "35", R.string.profile_lighter), Triple("200", "200", R.string.profile_experimental), Triple("off", null, R.string.profile_stock))
+        private val MAIN_PROFILES = listOf("45", "55", "65", "100", "off")
         private val NOTES = mapOf(
-            "35" to R.string.note_35,
             "45" to R.string.note_45,
             "55" to R.string.note_55,
             "65" to R.string.note_65,
             "100" to R.string.note_100,
-            "200" to R.string.note_200,
             "off" to R.string.note_off,
         )
     }
@@ -73,14 +74,10 @@ class MainActivity : Activity() {
     private val health = mutableListOf<Health>()
     private val copyRows = mutableListOf<CopyRow>()
     private lateinit var eye: ImageView
-
-
-    private lateinit var hopPortal: TextView
-    private lateinit var hopPs5: TextView
-    private lateinit var hopLoss: TextView
-    private val extraChecks = mutableMapOf<String, View>()
-    private val extraRows = mutableListOf<View>()
-    private lateinit var extraFoot: TextView
+    private lateinit var relayName: EditText
+    private lateinit var relayPassword: EditText
+    private lateinit var saveRelay: View
+    private var relayFieldsLocked = false
     private lateinit var ps5Detail: TextView
     private lateinit var ps5Ip: EditText
     private lateinit var logView: TextView
@@ -94,6 +91,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LogBus.init(this)
         pal = Palette((resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
         prefs = Settings.prefs(this)
         window.statusBarColor = pal.bg
@@ -110,7 +108,11 @@ class MainActivity : Activity() {
         pages.clear()
         tabViews.clear()
         copyRows.clear()
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(pal.bg) }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(pal.bg)
+            isFocusableInTouchMode = true
+        }
         content = FrameLayout(this)
         pages["home"] = page(buildHome())
         pages["adv"] = page(buildAdvanced())
@@ -226,7 +228,7 @@ class MainActivity : Activity() {
     }
 
     /** A row whose value is copied on tap; shows tr(R.string.copied) for a moment. */
-    private fun copyRow(key: String, label: String, extra: View? = null, value: () -> String): View {
+    private fun copyRow(key: String, label: String, value: () -> String): View {
         val (stack, valueView, _) = textStack("", label, titleFirst = false)
         valueView.typeface = face(500, mono = true)
         valueView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
@@ -238,7 +240,6 @@ class MainActivity : Activity() {
         }
         val row = rowShell { copy(key, label, value()) }.apply {
             addView(stack, weight1())
-            if (extra != null) addView(extra)
             addView(trail, LinearLayout.LayoutParams(dp(56), WRAP_CONTENT))
             contentDescription = tr(R.string.copy_access, label)
         }
@@ -286,7 +287,9 @@ class MainActivity : Activity() {
         addView(statusLine, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14) })
 
         addView(header(tr(R.string.quality), top = 26))
-        quality = Segmented(localized, pal, MAIN_PROFILES) { setProfile(MAIN_PROFILES[it]) }
+        quality = Segmented(localized, pal, MAIN_PROFILES.map { if (it == "off") tr(R.string.off) else it }) {
+            setProfile(MAIN_PROFILES[it])
+        }
         addView(quality, MATCH_PARENT, WRAP_CONTENT)
         qualityFoot = footer("")
         addView(qualityFoot)
@@ -302,18 +305,65 @@ class MainActivity : Activity() {
         addView(group().rows(dp(58), *rows.map { it.first }.toTypedArray()))
 
         addView(header(tr(R.string.portal_wifi)))
-        eye = ImageView(context).apply {
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            foreground = ripple(pal.pressed)
-            setOnClickListener { showPw = !showPw; render() }
-        }
+        relayFieldsLocked = false
+        relayName = relayInput(tr(R.string.network), Settings.relaySsid(prefs))
+        relayPassword = relayInput(tr(R.string.password), Settings.passphrase(this@MainActivity), password = true)
+        eye = relayIcon(R.drawable.ic_eye, tr(R.string.show_password)) { showPw = !showPw; render() }
+        saveRelay = actionRow(tr(R.string.save_relay_wifi)) { saveRelayNetwork(confirm = true) }
         addView(group().rows(
             dp(16),
-            copyRow("ssid", tr(R.string.network)) { LogBus.status.hotspotSsid ?: ProxyService.P2P_SSID },
-            copyRow("pw", tr(R.string.password), extra = eye) { LogBus.status.hotspotPass ?: Settings.passphrase(this@MainActivity) },
+            relayInputRow(tr(R.string.network), relayName, "ssid"),
+            relayInputRow(tr(R.string.password), relayPassword, "pw", eye),
             copyRow("proxy", tr(R.string.proxy_manual)) { LogBus.status.proxyAddr ?: tr(R.string.after_start) },
+            saveRelay,
         ))
         addView(footer(tr(R.string.home_wifi_help)))
+        addView(footer(tr(R.string.edit_relay_help)))
+    }
+
+    private fun relayInput(label: String, value: String, password: Boolean = false) = EditText(this).apply {
+        id = View.generateViewId()
+        setSingleLine()
+        inputType = InputType.TYPE_CLASS_TEXT or
+            (if (password) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+        background = null
+        minimumHeight = 0
+        includeFontPadding = false
+        setPadding(0, dp(2), 0, dp(2))
+        setTextColor(pal.label)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        hint = label
+        setText(value)
+    }
+
+    private fun relayIcon(drawable: Int, label: String, action: () -> Unit) = ImageView(this).apply {
+        layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        setPadding(dp(13), dp(13), dp(13), dp(13))
+        setImageDrawable(tinted(drawable, pal.tint))
+        foreground = ripple(pal.pressed)
+        contentDescription = label
+        isFocusable = true
+        setOnClickListener { action() }
+    }
+
+    private fun relayInputRow(label: String, input: EditText, key: String, extra: View? = null) = rowShell().apply {
+        setPadding(dp(16), dp(2), dp(8), dp(2))
+        addView(LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(text(13f, pal.label2).apply {
+                text = label
+                labelFor = input.id
+                setOnClickListener {
+                    if (input.isEnabled && input.requestFocus()) {
+                        getSystemService(InputMethodManager::class.java).showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+                    }
+                }
+            }, MATCH_PARENT, WRAP_CONTENT)
+            addView(input, MATCH_PARENT, WRAP_CONTENT)
+        }, weight1())
+        if (extra != null) addView(extra)
+        addView(relayIcon(R.drawable.ic_copy, tr(R.string.copy_access, label)) { copy(key, label, input.text.toString()) })
     }
 
     // ---------------------------------------------------------------- Advanced
@@ -327,17 +377,6 @@ class MainActivity : Activity() {
         languageRow.setOnClickListener { chooseLanguage() }
         addView(group().rows(dp(16), languageRow))
 
-        addView(header(tr(R.string.portal_network)))
-        addView(group().rows(dp(16), android.widget.Switch(this@MainActivity).apply {
-            text = tr(R.string.use_hotspot)
-            setTextColor(pal.label)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            isChecked = prefs.getBoolean(Settings.FORCE_HOTSPOT, false)
-            setOnCheckedChangeListener { _, enabled ->
-                prefs.edit().putBoolean(Settings.FORCE_HOTSPOT, enabled).apply()
-            }
-        }))
-        addView(footer(tr(R.string.hotspot_help)))
         addView(header(tr(R.string.internet_proxy)))
         val useManualProxy = prefs.getBoolean(Settings.MANUAL_PROXY, false)
         fun proxyField(label: String, key: String, type: Int) = EditText(this@MainActivity).apply {
@@ -384,27 +423,18 @@ class MainActivity : Activity() {
         addView(group().rows(dp(16), column().apply { setPadding(0, 0, 0, 0); addView(modes); addView(fields) }))
         addView(footer(tr(R.string.internet_help)))
 
-        addView(header(tr(R.string.latency), top = 16))
-        val (r1, v1) = valueRow(tr(R.string.portal_to_phone), "–")
-        val (r2, v2) = valueRow(tr(R.string.phone_to_ps5), "–")
-        val (r3, v3) = valueRow(tr(R.string.video_loss), "–")
-        hopPortal = v1; hopPs5 = v2; hopLoss = v3
-        addView(group().rows(dp(16), r1, r2, r3))
-        addView(footer(tr(R.string.latency_help)))
-
-        addView(header(tr(R.string.more_profiles)))
-        val rows = EXTRA_PROFILES.map { (key, label, detail) ->
-            val check = ImageView(context).apply { setImageDrawable(tinted(R.drawable.ic_check, pal.tint)) }
-            extraChecks[key] = check
-            rowShell { setProfile(key) }.apply {
-                addView(textStack(label ?: tr(R.string.off), tr(detail)).first, weight1())
-                addView(check, LinearLayout.LayoutParams(dp(20), dp(20)))
+        addView(group().rows(dp(16), android.widget.Switch(this@MainActivity).apply {
+            text = tr(R.string.ps5_vpn_proxy)
+            setTextColor(pal.label)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            isChecked = prefs.getBoolean(Settings.PS5_VPN_PROXY, false)
+            setOnCheckedChangeListener { _, enabled ->
+                prefs.edit().putBoolean(Settings.PS5_VPN_PROXY, enabled).apply()
             }
-        }
-        extraRows.clear(); extraRows += rows
-        addView(group().rows(dp(16), *rows.toTypedArray()))
-        extraFoot = footer("")
-        addView(extraFoot)
+        }, copyRow("ps5Proxy", tr(R.string.ps5_proxy_address)) {
+            LogBus.status.ps5ProxyAddr ?: tr(R.string.ps5_proxy_unavailable)
+        }))
+        addView(footer(tr(R.string.ps5_proxy_help)))
 
         addView(header("PS5"))
         val (ps5Stack, _, d) = textStack("PS5", "")
@@ -423,7 +453,13 @@ class MainActivity : Activity() {
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: Editable?) { prefs.edit().putString("ps5", s.toString().trim()).apply() }
+                override fun afterTextChanged(s: Editable?) {
+                    val address = s.toString().trim()
+                    if (address != prefs.getString("ps5", "").orEmpty()) {
+                        prefs.edit().putString("ps5", address).remove("ps5Name").apply()
+                        render()
+                    }
+                }
             })
         }
         addView(group().rows(
@@ -444,7 +480,7 @@ class MainActivity : Activity() {
             setLineSpacing(0f, 1.3f)
             setTextIsSelectable(true)
         }
-        addView(group().rows(0, logView, actionRow(tr(R.string.copy_log)) { copy("log", tr(R.string.log), LogBus.text()) }, actionRow(tr(R.string.clear_log)) { LogBus.clear() }))
+        addView(group().rows(0, logView, actionRow(tr(R.string.open_log)) { openLogFile() }))
 
         val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: ""
         addView(text(13f, pal.label3).apply { text = "Portal Boost $version"; gravity = Gravity.CENTER },
@@ -501,7 +537,7 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- state → screen
 
     private fun currentProfile(): String =
-        prefs.getString("profile", Settings.DEFAULT_PROFILE) ?: Settings.DEFAULT_PROFILE
+        prefs.getString("profile", null)?.takeIf { it in MAIN_PROFILES } ?: Settings.DEFAULT_PROFILE
 
     private fun render() {
         if (!::logView.isInitialized) return
@@ -539,6 +575,7 @@ class MainActivity : Activity() {
             phase == Phase.STARTING -> tr(R.string.creating_network)
             phase == Phase.WAITING -> tr(R.string.waiting_portal)
             latency != null -> tr(R.string.live_latency, latency)
+            profile == "off" -> tr(R.string.live_stock)
             else -> tr(R.string.live_profile, profile)
         }
 
@@ -550,12 +587,7 @@ class MainActivity : Activity() {
             qualityFoot.setCompoundDrawablesRelativeWithIntrinsicBounds(tinted(R.drawable.ic_lock, pal.label2).apply { setBounds(0, 0, dp(14), dp(14)) }, null, null, null)
             qualityFoot.compoundDrawablePadding = dp(6)
         } else {
-            val prefix = when {
-                profile !in MAIN_PROFILES -> tr(R.string.advanced_profile, if (profile == "off") tr(R.string.off) else tr(R.string.profile_label, profile))
-                profile == Settings.DEFAULT_PROFILE -> tr(R.string.k40_note)
-                else -> ""
-            }
-            qualityFoot.text = listOf(prefix, NOTES[profile]?.let { tr(it) }.orEmpty()).filter { it.isNotEmpty() }.joinToString(" ")
+            qualityFoot.text = NOTES[profile]?.let { tr(it) }.orEmpty()
             qualityFoot.setCompoundDrawablesRelative(null, null, null, null)
         }
 
@@ -590,24 +622,30 @@ class MainActivity : Activity() {
         // Copy rows
         copyRows.forEach { r ->
             val v = r.text()
-            r.value.text = when (r.key) {
-                "pw" -> if (!showPw) "•".repeat(12) else v
-                "proxy" -> v.replace(":", " : ")
-                else -> v
-            }
+            r.value.text = if (r.key == "proxy") v.replace(":", " : ") else v
             r.copyIcon.visibility = if (copied == r.key) View.GONE else View.VISIBLE
             r.copied.visibility = if (copied == r.key) View.VISIBLE else View.GONE
         }
         eye.setImageDrawable(tinted(if (showPw) R.drawable.ic_eye_off else R.drawable.ic_eye, pal.label2))
         eye.contentDescription = if (showPw) tr(R.string.hide_password) else tr(R.string.show_password)
+        val passwordMask = if (showPw) null else PasswordTransformationMethod.getInstance()
+        if (relayPassword.transformationMethod != passwordMask) {
+            val cursor = relayPassword.selectionEnd.coerceIn(0, relayPassword.length())
+            relayPassword.transformationMethod = passwordMask
+            relayPassword.setSelection(cursor)
+        }
+        if (locked || relayFieldsLocked) {
+            val name = s.hotspotSsid ?: Settings.relaySsid(prefs)
+            val password = s.hotspotPass ?: Settings.passphrase(this)
+            if (relayName.text.toString() != name) relayName.setText(name)
+            if (relayPassword.text.toString() != password) relayPassword.setText(password)
+        }
+        relayFieldsLocked = locked
+        relayName.isEnabled = !locked
+        relayPassword.isEnabled = !locked
+        saveRelay.visibility = if (locked) View.GONE else View.VISIBLE
 
         // Advanced
-        hopPortal.text = s.portalMs?.let { "%.0f ms".format(it) } ?: "–"
-        hopPs5.text = s.ps5Ms?.let { "%.0f ms".format(it) } ?: "–"
-        hopLoss.text = s.lossPct?.let { "%.1f %%".format(it) } ?: "–"
-        extraChecks.forEach { (k, v) -> v.visibility = if (k == profile) View.VISIBLE else View.INVISIBLE }
-        extraRows.forEach { it.isEnabled = !locked; it.alpha = if (locked) 0.45f else 1f }
-        extraFoot.text = if (locked) tr(R.string.quality_locked) else tr(R.string.extra_profile_help)
         val ip = s.ps5Ip ?: prefs.getString("ps5", "")?.takeIf { it.isNotEmpty() }
         ps5Detail.text = when {
             searching -> tr(R.string.searching)
@@ -616,7 +654,7 @@ class MainActivity : Activity() {
         }
         if (prefs.getString("ps5", "") != ps5Ip.text.toString() && !ps5Ip.hasFocus()) ps5Ip.setText(prefs.getString("ps5", ""))
         ps5Ip.isEnabled = !locked
-        if (tab == "adv") logView.text = LogBus.tail(80).ifEmpty { tr(R.string.empty_log) }
+        if (tab == "adv") logView.text = LogBus.preview().ifEmpty { tr(R.string.empty_log) }
     }
 
     private fun setHealth(i: Int, title: String, state: Pair<Tone, String>) {
@@ -638,6 +676,52 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- actions
 
+    private fun saveRelayNetwork(confirm: Boolean = false): Boolean {
+        val ssid = Settings.normalizeRelaySsid(relayName.text.toString())
+        val pass = relayPassword.text.toString()
+        if (ssid == null) {
+            relayName.requestFocus()
+            relayName.error = tr(R.string.invalid_relay_ssid)
+            return false
+        }
+        if (!Settings.validRelayPassphrase(pass)) {
+            relayPassword.requestFocus()
+            relayPassword.error = tr(R.string.invalid_relay_password)
+            return false
+        }
+        if (ssid != Settings.relaySsid(prefs) || pass != Settings.passphrase(this)) {
+            Settings.saveRelayNetwork(prefs, ssid, pass)
+        }
+        if (relayName.text.toString() != ssid) relayName.setText(ssid)
+        if (confirm || relayName.hasFocus() || relayPassword.hasFocus()) {
+            relayName.clearFocus()
+            relayPassword.clearFocus()
+            getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(relayName.windowToken, 0)
+            showPw = false
+            render()
+        }
+        if (confirm) android.widget.Toast.makeText(this, tr(R.string.relay_saved), android.widget.Toast.LENGTH_SHORT).show()
+        return true
+    }
+
+    private fun openLogFile() {
+        thread(name = "read-relay-log") {
+            val contents = try { LogBus.readFile() } catch (_: IOException) { null }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val viewer = ScrollView(localized).apply {
+                    addView(text(12f, pal.label, mono = true).apply {
+                        setPadding(dp(24), dp(12), dp(24), dp(12))
+                        setTextIsSelectable(true)
+                        text = contents?.ifEmpty { tr(R.string.empty_log) } ?: tr(R.string.log_read_failed)
+                    })
+                }
+                AlertDialog.Builder(this).setTitle("portal-boost.log").setView(viewer)
+                    .setPositiveButton(tr(R.string.close_dialog), null).show()
+            }
+        }
+    }
+
     private fun setProfile(p: String) {
         if (LogBus.status.running || (searching && !findOnly)) return
         prefs.edit().putString("profile", p).apply()
@@ -658,6 +742,7 @@ class MainActivity : Activity() {
             return
         }
         if (searching) { searchToken++; searching = false; render(); return }
+        if (!saveRelayNetwork()) return
         val missing = neededPermissions().filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isNotEmpty()) { requestPermissions(missing.toTypedArray(), 1); return }
         locateThen(launch = true)
@@ -677,6 +762,7 @@ class MainActivity : Activity() {
                 android.widget.Toast.LENGTH_LONG).show()
             return
         }
+        if (launch) LogBus.beginSession()
         searching = true; findOnly = !launch; searchFailed = false
         render()
         val token = ++searchToken
@@ -699,7 +785,6 @@ class MainActivity : Activity() {
     }
 
     private fun start(ps5: Ps5Finder.Found) {
-        LogBus.clear()
         startForegroundService(
             Intent(this, ProxyService::class.java).setAction(ProxyService.ACTION_START)
                 .putExtra(ProxyService.EXTRA_PS5, ps5.ip)

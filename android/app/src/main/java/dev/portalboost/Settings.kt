@@ -8,8 +8,10 @@ import java.util.Locale
 /** Saved choices shared by the UI and the service. */
 object Settings {
     const val DEFAULT_PROFILE = "45"
-    const val FORCE_HOTSPOT = "forceHotspot"
+    const val DEFAULT_RELAY_SSID = "DIRECT-PB-PortalBoost"
+    private val directPrefix = Regex("^DIRECT-[A-Za-z0-9]{2}")
     const val MANUAL_PROXY = "manualInternetProxy"
+    const val PS5_VPN_PROXY = "ps5VpnProxy"
     const val PROXY_HOST = "internetProxyHost"
     const val PROXY_PORT = "internetProxyPort"
     const val LANGUAGE = "uiLanguage"
@@ -23,6 +25,21 @@ object Settings {
     fun localized(c: Context): Context = c.createConfigurationContext(Configuration(c.resources.configuration).apply {
         setLocale(Locale.forLanguageTag(language(prefs(c))))
     })
+
+    fun relaySsid(p: SharedPreferences): String = p.getString("p2pSsid", null) ?: DEFAULT_RELAY_SSID
+
+    fun normalizeRelaySsid(input: String): String? {
+        val name = input.trim()
+        if (name.isEmpty() || name.any { it.isISOControl() }) return null
+        val ssid = if (directPrefix.containsMatchIn(name)) name else "DIRECT-PB-$name"
+        return ssid.takeIf { it.toByteArray(Charsets.UTF_8).size <= 32 }
+    }
+
+    fun validRelayPassphrase(pass: String) = pass.length in 8..63 && pass.all { it in ' '..'~' }
+
+    fun saveRelayNetwork(p: SharedPreferences, ssid: String, pass: String) {
+        p.edit().putString("p2pSsid", ssid).putString("p2pPass", pass).apply()
+    }
 
     /** The fixed Wi-Fi Direct passphrase, created on first use so the Portal only has to join once. */
     fun passphrase(c: Context): String {

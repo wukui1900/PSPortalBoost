@@ -36,7 +36,6 @@ class ProxyService : Service() {
         const val EXTRA_PS5_NAME = "ps5Name"
         const val EXTRA_PROFILE = "profile"   // "off", "35", "45", "55", "65", "100", "200"
         const val HTTP_PROXY_PORT = 8080
-        const val P2P_SSID = "DIRECT-PB-PortalBoost"
         private const val CHANNEL = "proxy"
         private const val NOTIF_ID = 1
     }
@@ -139,34 +138,36 @@ class ProxyService : Service() {
         val homeLinks = upstream?.let {
             getSystemService(ConnectivityManager::class.java).getLinkProperties(it)?.linkAddresses
         }.orEmpty()
+        val ps5ProxyAddress = if (prefs.getBoolean(Settings.PS5_VPN_PROXY, false)) {
+            homeLinks.firstOrNull { it.address is java.net.Inet4Address && sameSubnet(it.address, ps5, it.prefixLength) }
+                ?.address?.hostAddress
+        } else null
         log("Internet proxy route: ${if (manualProxy == null) "Android VPN (must include this app)" else "manual HTTP proxy"}")
         val hp = HttpProxy(
             HTTP_PROXY_PORT, upstream,
             isHomeClient = { a -> homeLinks.any { sameSubnet(it.address, a, it.prefixLength) } },
             ps5 = ps5, log = log,
-            vpnActive = if (manualProxy == null) {
-                {
-                    val cm = getSystemService(ConnectivityManager::class.java)
-                    cm.activeNetwork?.let {
-                        cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-                    } == true
-                }
-            } else null,
+            vpnActive = {
+                val cm = getSystemService(ConnectivityManager::class.java)
+                cm.activeNetwork?.let {
+                    cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                } == true
+            },
             manualProxy = manualProxy,
+            allowPs5Vpn = ps5ProxyAddress != null,
         )
         try {
             hp.start(); httpProxy = hp
+            if (ps5ProxyAddress != null) {
+                LogBus.update { it.copy(ps5ProxyAddr = "$ps5ProxyAddress:$HTTP_PROXY_PORT") }
+                log("PS5 HTTP proxy: $ps5ProxyAddress:$HTTP_PROXY_PORT for ${ps5.hostAddress} via phone VPN")
+            }
         } catch (e: Exception) {
             log("internet proxy on port $HTTP_PROXY_PORT failed: ${e.message}")
             stopSelf()
             return
         }
-        if (prefs.getBoolean(Settings.FORCE_HOTSPOT, false)) {
-            log("Using local hotspot as selected in Advanced.")
-            startHotspot(upstream)
-        } else {
-            startDirect(upstream)
-        }
+        startDirect(upstream)
     }
 
     private fun startHotspot(upstream: Network?) {
@@ -224,6 +225,7 @@ class ProxyService : Service() {
         }
         val ch = m.initialize(this, mainLooper) { log("Wi-Fi Direct channel lost") }
         p2p = m; p2pChannel = ch
+        val ssid = Settings.relaySsid(Settings.prefs(this))
         val pass = Settings.passphrase(this)
         // Latency: run the Portal's network on the same channel as the home Wi-Fi, so the
         // phone's single radio doesn't have to hop between two channels.
@@ -236,7 +238,7 @@ class ProxyService : Service() {
         // Separate channels for the two links were all worse on the S25; the group always follows the home Wi-Fi.
         val target = staFreq
 
-        fun config(useTarget: Boolean) = WifiP2pConfig.Builder().setNetworkName(P2P_SSID).setPassphrase(pass)
+        fun config(useTarget: Boolean) = WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(pass)
             .apply { if (useTarget) setGroupOperatingFrequency(target) }
             .build()
 

@@ -44,6 +44,7 @@ class HttpProxy(
     /** When enabled, use Android's current VPN for internet requests; PS5 stays on the LAN. */
     private val vpnActive: (() -> Boolean)? = null,
     private val manualProxy: UpstreamHttpProxy? = null,
+    private val allowPs5Vpn: Boolean = false,
 ) {
     @Volatile private var running = true
     private lateinit var srv: ServerSocket
@@ -56,13 +57,15 @@ class HttpProxy(
         thread(name = "http-proxy", isDaemon = true) {
             while (running) {
                 val c = try { srv.accept() } catch (e: SocketException) { return@thread }
-                if (isHomeClient(c.inetAddress)) {
+                val fromHome = isHomeClient(c.inetAddress)
+                val fromPs5 = fromHome && allowPs5Vpn && c.inetAddress == ps5
+                if (fromHome && !fromPs5) {
                     log("HTTP proxy: ignored connection from home LAN")
                     runCatching { c.close() }
                     continue
                 }
                 open.add(c)
-                thread(isDaemon = true) { handle(c) }
+                thread(isDaemon = true) { handle(c, fromPs5) }
             }
         }
     }
@@ -74,7 +77,8 @@ class HttpProxy(
         open.clear()
     }
 
-    private fun handle(c: Socket) {
+    private fun handle(c: Socket, fromPs5: Boolean) {
+        val clientLabel = if (fromPs5) "PS5 HTTP proxy" else "HTTP proxy"
         var up: Socket? = null
         var stage = "read request"
         var destination = ""
@@ -102,7 +106,7 @@ class HttpProxy(
             val host = requireNotNull(uri.host).removeSurrounding("[", "]")
             val hostPort = if (uri.port != -1) uri.port else if (connect) 443 else 80
             require(hostPort in 1..65535)
-            val manual = manualProxy.takeUnless { host == ps5.hostAddress }
+            val manual = manualProxy.takeUnless { fromPs5 || host == ps5.hostAddress }
             val forwardHead = if (connect) null else {
                 val path = uri.rawPath.ifEmpty { "/" } + (uri.rawQuery?.let { "?$it" } ?: "")
                 val requestTarget = if (manual != null) target else path
@@ -116,14 +120,14 @@ class HttpProxy(
 
             // Log only method and endpoint, never paths, headers or tunnel contents.
             destination = "$host:$hostPort"
-            val useVpn = manual == null && vpnActive != null && host != ps5.hostAddress
+            val useVpn = fromPs5 || (manual == null && vpnActive != null && host != ps5.hostAddress)
             val route = when {
                 manual != null -> "manual HTTP proxy"
                 useVpn -> "phone VPN"
                 else -> "home Wi-Fi"
             }
             val kind = if (connect) "CONNECT" else "HTTP"
-            log("HTTP proxy: $kind $destination via $route")
+            log("$clientLabel: $kind $destination via $route")
             stage = "VPN availability"
             if (useVpn && vpnActive?.invoke() != true) {
                 throw IllegalStateException("Android VPN is not active for this app")
@@ -151,7 +155,7 @@ class HttpProxy(
                 check(status != null && status in 200..299)
                 up.soTimeout = 0
             }
-            log("HTTP proxy: TCP connected to $destination via $route")
+            log("$clientLabel: TCP connected to $destination via $route")
             c.soTimeout = 0
             stage = "relay"
             if (forwardHead == null) {
@@ -164,7 +168,7 @@ class HttpProxy(
             thread(isDaemon = true) { pump(c, u) }
             pump(u, c)
         } catch (e: Exception) {
-            if (running) log("HTTP proxy: $stage failed $destination (${e.javaClass.simpleName})")
+            if (running) log("$clientLabel: $stage failed $destination (${e.javaClass.simpleName})")
             if (!tunnelStarted) runCatching {
                 c.getOutputStream().write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n".toByteArray())
             }

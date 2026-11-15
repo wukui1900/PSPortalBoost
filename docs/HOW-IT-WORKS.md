@@ -13,10 +13,10 @@ During Remote Play setup, the Portal sends the PS5 a "LaunchSpec": a JSON descri
 ```
                  home Wi-Fi (5 GHz, ch 36)             Wi-Fi Direct (same channel)
    PS5 ──cable── router  ─────────────────────  phone  ───────────────────────────  Portal
-                                               192.168.49.1                    192.168.49.x
+                                               relay gateway                  relay client
 ```
 
-- The phone stays on the home Wi-Fi and creates a Wi-Fi Direct group, `DIRECT-PB-PortalBoost`, with a passphrase generated once per install. The Portal sees it as an ordinary WPA2 network.
+- The phone stays on home Wi-Fi and creates a Wi-Fi Direct group that the Portal sees as an ordinary WPA2 network. The relay tab lets you edit its name and password before starting.
 - Wi-Fi Direct and the home connection share the phone's single radio. On the same channel they share airtime cleanly. On different channels the radio time-slices between them, and latency jumps to 100 ms or more. That's why the router must be on a fixed, non-DFS channel.
 - If Wi-Fi Direct isn't available (Android 9 or older, or a failure), the app falls back to Android's LocalOnlyHotspot. It works, but the SSID and password change on every start and latency is worse.
 
@@ -48,7 +48,7 @@ The app logs `PATCHED`, `NOT_MATCHED` or `WRONG_SIZE`, and the UI shows "Boost a
 
 ## Internet passthrough
 
-The Portal won't start Remote Play unless it has internet access, and the Wi-Fi Direct group has none. So the app runs an HTTP/CONNECT proxy on `192.168.49.1:8080`, set in the Portal's Wi-Fi "Proxy server" field. It only serves clients that are *not* on the home subnet, so it isn't an open proxy on your LAN.
+The Portal checks internet access before starting Remote Play. The Wi-Fi Direct group has no general internet route, so use the HTTP/CONNECT address shown by the app (port `8080`) in the Portal's Wi-Fi proxy settings. The app forwards these connections through the phone VPN or a manual upstream HTTP proxy. By default it only serves the relay network; an optional setting also allows requests from the selected PS5 on the home LAN. See the [streaming and Clash routing guide](PS-PORTAL-STREAMING.zh-CN.md) for the separate PS5 proxy path.
 
 ## Where the extra latency comes from
 
@@ -64,9 +64,4 @@ Ways to remove it, all outside the scope of an unrooted app:
 
 ## Diagnostics
 
-The Advanced tab shows:
-
-- **Ping per hop:** phone ↔ Portal, phone ↔ router, phone ↔ PS5, every 0.2 s.
-- **Video loss:** gaps in the 16-bit packet index of the plaintext Takion AV header on the PS5 → phone leg. Loss on the Portal leg can't be seen from the phone.
-- **Channel checks:** a DFS warning and a home/Portal channel mismatch warning.
-- **Full log:** with Copy log for bug reports. The Wi-Fi password is never written to the log.
+The relay tab warns about DFS and channel mismatches. **Advanced** shows the last 10 log lines; **Open log file** shows the full current session log. It can include per-hop ping and video packet loss measured on the PS5 → phone leg; it cannot measure loss on the Portal leg. The file stays on the phone and is cleared when the next relay session starts.

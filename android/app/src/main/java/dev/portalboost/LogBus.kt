@@ -1,7 +1,10 @@
 package dev.portalboost
 
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import java.io.File
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -16,6 +19,7 @@ object LogBus {
         val hotspotSsid: String? = null,
         val hotspotPass: String? = null,
         val proxyAddr: String? = null,
+        val ps5ProxyAddr: String? = null,
         val mbps: Double = 0.0,
         val ping: String? = null,
         /** Round-trip ping per hop in ms; null until there is a reply. */
@@ -36,17 +40,20 @@ object LogBus {
     private val main = Handler(Looper.getMainLooper())
     private val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)
     private val lines = ArrayDeque<String>()
+    private const val PREVIEW_LINES = 10
+    private var file: File? = null
     private val listeners = mutableListOf<() -> Unit>()
 
     @Volatile var status = Status()
         private set
 
     fun log(msg: String) {
-        val line = "${fmt.format(Date())} $msg"
         android.util.Log.i("PortalBoost", msg)
         synchronized(lines) {
-            lines.addLast(line)
-            while (lines.size > 500) lines.removeFirst()
+            val timestamp = fmt.format(Date())
+            val entry = msg.lineSequence().map { "$timestamp $it" }.toList()
+            entry.forEach(::remember)
+            file?.let { path -> fileIo { path.appendText(entry.joinToString("\n", postfix = "\n")) } }
         }
         notifyListeners()
     }
@@ -56,14 +63,33 @@ object LogBus {
         notifyListeners()
     }
 
-    fun text(): String = synchronized(lines) { lines.joinToString("\n") }
+    fun init(context: Context) = synchronized(lines) {
+        if (file == null) {
+            val path = File(context.noBackupFilesDir, "portal-boost.log")
+            if (path.isFile) fileIo { path.useLines { entries -> entries.forEach(::remember) } }
+            file = path
+        }
+    }
 
-    /** The last [n] lines, for the on-screen log. */
-    fun tail(n: Int): String = synchronized(lines) { lines.toList().takeLast(n).joinToString("\n") }
+    fun preview(): String = synchronized(lines) { lines.joinToString("\n") }
 
-    fun clear() {
-        synchronized(lines) { lines.clear() }
+    fun readFile(): String = synchronized(lines) { file?.takeIf { it.isFile }?.readText().orEmpty() }
+
+    fun beginSession() {
+        synchronized(lines) {
+            file?.let { path -> fileIo { path.writeText("") } }
+            lines.clear()
+        }
         notifyListeners()
+    }
+
+    private fun remember(line: String) {
+        if (lines.size == PREVIEW_LINES) lines.removeFirst()
+        lines.addLast(line)
+    }
+
+    private inline fun fileIo(block: () -> Unit) {
+        try { block() } catch (e: IOException) { android.util.Log.w("PortalBoost", "Cannot write or load session log", e) }
     }
 
     fun addListener(l: () -> Unit) { main.post { listeners.add(l); l() } }

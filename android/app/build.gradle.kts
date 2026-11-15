@@ -18,8 +18,8 @@ android {
         applicationId = "dev.portalboost.k40"
         minSdk = 26
         targetSdk = 34
-        versionCode = 26
-        versionName = "1.0-k40.8"
+        versionCode = 32
+        versionName = "1.0.14"
     }
 
     signingConfigs {

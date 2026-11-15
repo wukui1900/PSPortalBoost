@@ -19,7 +19,7 @@
         tools:targetApi="33" />
 
     <application
-        android:label="Portal Relay K40"
+        android:label="Portal Boost"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">

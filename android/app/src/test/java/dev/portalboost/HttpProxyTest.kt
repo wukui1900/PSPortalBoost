@@ -105,6 +105,40 @@ class HttpProxyTest {
         }
     }
 
+    @Test
+    fun selectedHomePs5UsesVpnEvenWhenPortalUsesManualProxy() {
+        val ps5 = InetAddress.getByName("127.0.0.1")
+        HttpProxy(0, null, { true }, ps5, {}, vpnActive = { false },
+            manualProxy = UpstreamHttpProxy.parse("127.0.0.1", target.localPort.toString()), allowPs5Vpn = true).let { vpnProxy ->
+            vpnProxy.start()
+            try {
+                Socket(ps5, vpnProxy.localPort).use { c ->
+                    c.soTimeout = 3000
+                    c.getOutputStream().write("CONNECT example.invalid:443 HTTP/1.1\r\n\r\n".toByteArray())
+                    assertEquals("HTTP/1.1 502 Bad Gateway", readLine(c))
+                }
+            } finally {
+                vpnProxy.stop()
+            }
+        }
+    }
+
+    @Test
+    fun anotherHomeDeviceCannotUseThePs5Proxy() {
+        HttpProxy(0, null, { true }, InetAddress.getByName("127.0.0.2"), {},
+            vpnActive = { true }, allowPs5Vpn = true).let { vpnProxy ->
+            vpnProxy.start()
+            try {
+                Socket("127.0.0.1", vpnProxy.localPort).use { c ->
+                    c.soTimeout = 3000
+                    assertEquals(-1, c.getInputStream().read())
+                }
+            } finally {
+                vpnProxy.stop()
+            }
+        }
+    }
+
     private fun manualClient(block: (Socket) -> Unit) {
         proxy.stop()
         proxy = HttpProxy(0, null, { false }, InetAddress.getByName("127.0.0.2"), {},
